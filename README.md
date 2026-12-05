@@ -85,7 +85,11 @@ server/
     mappers/            turn db rows into what the API returns
     middleware/         auth (requireRole etc.) and the error handler
     utils/              http errors, jwt, date/time zone helpers
+    types/              shared types + adding req.user to Express
     db/pool.ts          the pg pool and withTransaction()
+    app.ts              express app setup (also used by the tests)
+    index.ts            starts the server
+    config.ts           reads .env
   scripts/              create-db, migrate, seed
   tests/
 ```
@@ -94,12 +98,15 @@ server/
 
 ```
 client/src/
+  main.tsx              entry point, wraps the app in the redux Provider and router
   App.tsx               all routes in one place
+  styles.css            all the styling, one plain css file
   pages/                one file per screen (organizer ones are in pages/organizer/)
   components/           reusable bits like Layout, ProtectedRoute, EventForm
     common/             small UI pieces: Loading, Notice, Tag, DateBlock...
   services/             API calls with axios (one file per area + the shared axios instance)
   store/                redux store and slices: auth, events, registrations, organizer
+                        (+ typed hooks and a typed createAsyncThunk helper)
   hooks/                useAuth
   utils/                date formatting, API error handling, token storage
   types/                shared types
@@ -108,7 +115,7 @@ client/src/
 How data flows on the frontend:
 
 - `services/http.ts` is a single axios instance with `baseURL: '/api'` and an interceptor that adds the `Authorization` header. The other files in `services/` are just small functions like `getEvent(id)` or `registerForEvent(eventId)` that return the response data.
-- Each slice in `store/` has `createAsyncThunk` actions that call those services, and keeps `items` or `data`, a `status` (idle / loading / succeeded / failed) and an `error`. If a request fails, the thunk turns the axios error into a simple `{ message, fields }` object, so the forms can show errors next to each field.
+- Each slice in `store/` has `createAsyncThunk` actions that call those services, and keeps the data (`items`, `data` or `mine` for your own tickets), a `status` (idle / loading / succeeded / failed) and an `error`. If a request fails, the thunk turns the axios error into a simple `{ message, fields }` object, so the forms can show errors next to each field.
 - Pages dispatch a fetch when they mount and read from the store with `useAppSelector`. After an action like registering, the page fetches the event again, so the places left are always the real number from the server. That includes when it failed because someone else took the last place.
 - Logging out dispatches `loggedOut`, and every slice clears its data on that action, so nothing from the previous user is left behind.
 - The token is saved to localStorage whenever it changes. On a page refresh, `App` sees a token with no user and fetches `/auth/me` to restore the session.
