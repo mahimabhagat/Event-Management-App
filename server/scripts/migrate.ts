@@ -1,6 +1,7 @@
-import { pool } from '../src/db/pool.js';
-import { applySchema } from '../db/apply-schema.js';
+import { sequelize } from '../src/db/sequelize.js';
+import '../src/models/index.js';
 
-await applySchema(pool);
-console.log('schema is up to date');
-await pool.end();
+// creates any missing tables and indexes from the models, existing data is left alone
+await sequelize.sync();
+console.log('tables are up to date');
+await sequelize.close();

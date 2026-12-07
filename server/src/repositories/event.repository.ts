@@ -1,81 +1,99 @@
-import type { Queryable } from '../db/pool.js';
+import { literal, Op, type FindAttributeOptions, type IncludeOptions, type Transaction } from 'sequelize';
+import { Event, User } from '../models/index.js';
 import type { EventData, EventStatus } from '../types/index.js';
 
-export interface EventRecord {
+export interface EventDetails {
   id: number;
-  organizer_id: number;
+  organizerId: number;
+  organizerName: string;
   title: string;
   description: string;
-  starts_at: Date;
+  startsAt: Date;
   timezone: string;
   venue: string;
   capacity: number;
   status: EventStatus;
-  created_at: Date;
-  updated_at: Date;
+  registeredCount: number;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
-export interface EventRow extends EventRecord {
-  organizer_name: string;
-  registered_count: number;
+// `alias` is the name sequelize gives the events table in the query:
+// "Event" when querying events directly, "event" when it's included from a registration.
+// The count is a subquery so a list of events is still a single query.
+export function withOrganizerAndCount(alias = 'Event'): { attributes: FindAttributeOptions; include: IncludeOptions[] } {
+  return {
+    attributes: {
+      include: [
+        [
+          literal(
+            `(select count(*)::int from registrations r where r.event_id = "${alias}"."id" and r.status = 'active')`,
+          ),
+          'registeredCount',
+        ],
+      ],
+    },
+    include: [{ model: User, as: 'organizer', attributes: ['name'] }],
+  };
 }
 
-const SELECT_EVENT_WITH_COUNTS = `
-  select e.*, u.name as organizer_name,
-    (select count(*)::int from registrations r
-      where r.event_id = e.id and r.status = 'active') as registered_count
-  from events e
-  join users u on u.id = e.organizer_id`;
-
-export async function findEventById(db: Queryable, id: number): Promise<EventRow | undefined> {
-  const { rows } = await db.query<EventRow>(`${SELECT_EVENT_WITH_COUNTS} where e.id = $1`, [id]);
-  return rows[0];
+export function toEventDetails(event: Event): EventDetails {
+  const { registeredCount } = event.get({ plain: true }) as { registeredCount?: number };
+  return {
+    id: event.id,
+    organizerId: event.organizerId,
+    organizerName: event.organizer!.name,
+    title: event.title,
+    description: event.description,
+    startsAt: event.startsAt,
+    timezone: event.timezone,
+    venue: event.venue,
+    capacity: event.capacity,
+    status: event.status,
+    registeredCount: Number(registeredCount ?? 0),
+    createdAt: event.createdAt,
+    updatedAt: event.updatedAt,
+  };
 }
 
-export async function findUpcomingPublishedEvents(db: Queryable): Promise<EventRow[]> {
-  const { rows } = await db.query<EventRow>(
-    `${SELECT_EVENT_WITH_COUNTS}
-     where e.status = 'published' and e.starts_at > now()
-     order by e.starts_at asc`,
-  );
-  return rows;
+export async function findEventById(id: number): Promise<EventDetails | undefined> {
+  const event = await Event.findByPk(id, withOrganizerAndCount());
+  return event ? toEventDetails(event) : undefined;
 }
 
-export async function findEventsByOrganizer(db: Queryable, organizerId: number): Promise<EventRow[]> {
-  const { rows } = await db.query<EventRow>(
-    `${SELECT_EVENT_WITH_COUNTS} where e.organizer_id = $1 order by e.starts_at desc`,
-    [organizerId],
-  );
-  return rows;
+export async function findUpcomingPublishedEvents(): Promise<EventDetails[]> {
+  const events = await Event.findAll({
+    ...withOrganizerAndCount(),
+    where: { status: 'published', startsAt: { [Op.gt]: new Date() } },
+    order: [['startsAt', 'ASC']],
+  });
+  return events.map(toEventDetails);
 }
 
-// Must be called inside a transaction. Other transactions trying to lock the
-// same event wait until this one commits or rolls back.
-export async function lockEventById(db: Queryable, id: number): Promise<EventRecord | undefined> {
-  const { rows } = await db.query<EventRecord>('select * from events where id = $1 for update', [id]);
-  return rows[0];
+export async function findEventsByOrganizer(organizerId: number): Promise<EventDetails[]> {
+  const events = await Event.findAll({
+    ...withOrganizerAndCount(),
+    where: { organizerId },
+    order: [['startsAt', 'DESC']],
+  });
+  return events.map(toEventDetails);
 }
 
-export async function insertEvent(db: Queryable, organizerId: number, data: EventData): Promise<number> {
-  const { rows } = await db.query<{ id: number }>(
-    `insert into events (organizer_id, title, description, starts_at, timezone, venue, capacity, status)
-     values ($1, $2, $3, $4, $5, $6, $7, $8)
-     returning id`,
-    [organizerId, data.title, data.description, data.startsAt, data.timezone, data.venue, data.capacity, data.status],
-  );
-  return rows[0].id;
+// SELECT ... FOR UPDATE. Must be called inside a transaction: other transactions
+// trying to lock the same event wait until this one commits or rolls back.
+export function lockEventById(id: number, transaction: Transaction) {
+  return Event.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
 }
 
-export async function updateEventById(db: Queryable, id: number, data: EventData): Promise<void> {
-  await db.query(
-    `update events
-     set title = $2, description = $3, starts_at = $4, timezone = $5,
-         venue = $6, capacity = $7, status = $8, updated_at = now()
-     where id = $1`,
-    [id, data.title, data.description, data.startsAt, data.timezone, data.venue, data.capacity, data.status],
-  );
+export async function insertEvent(organizerId: number, data: EventData): Promise<number> {
+  const event = await Event.create({ ...data, organizerId });
+  return event.id;
 }
 
-export async function setEventStatus(db: Queryable, id: number, status: EventStatus): Promise<void> {
-  await db.query('update events set status = $2, updated_at = now() where id = $1', [id, status]);
+export async function updateEventById(id: number, data: EventData, transaction?: Transaction) {
+  await Event.update(data, { where: { id }, transaction });
+}
+
+export async function setEventStatus(id: number, status: EventStatus) {
+  await Event.update({ status }, { where: { id } });
 }

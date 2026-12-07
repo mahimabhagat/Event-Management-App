@@ -1,108 +1,78 @@
-import type { Queryable } from '../db/pool.js';
+import type { Transaction } from 'sequelize';
+import { Event, Registration, User } from '../models/index.js';
 import type { RegistrationStatus } from '../types/index.js';
-import type { EventRow } from './event.repository.js';
+import { toEventDetails, withOrganizerAndCount, type EventDetails } from './event.repository.js';
 
-export interface RegistrationRow {
+export interface MyRegistration {
   id: number;
-  event_id: number;
-  user_id: number;
   status: RegistrationStatus;
-  created_at: Date;
-  canceled_at: Date | null;
+  registeredAt: Date;
+  canceledAt: Date | null;
+  event: EventDetails;
 }
 
-export interface MyRegistrationRow extends EventRow {
-  registration_id: number;
-  registration_status: RegistrationStatus;
-  registered_at: Date;
-  canceled_at: Date | null;
-}
-
-export interface AttendeeRow {
-  id: number;
+export interface Attendee {
+  registrationId: number;
   name: string;
   email: string;
-  created_at: Date;
+  registeredAt: Date;
 }
 
-export async function countActiveRegistrations(db: Queryable, eventId: number): Promise<number> {
-  const { rows } = await db.query<{ count: number }>(
-    `select count(*)::int as count from registrations where event_id = $1 and status = 'active'`,
-    [eventId],
-  );
-  return rows[0].count;
+export function countActiveRegistrations(eventId: number, transaction?: Transaction) {
+  return Registration.count({ where: { eventId, status: 'active' }, transaction });
 }
 
-export async function findActiveRegistration(
-  db: Queryable,
-  eventId: number,
-  userId: number,
-): Promise<RegistrationRow | undefined> {
-  const { rows } = await db.query<RegistrationRow>(
-    `select * from registrations where event_id = $1 and user_id = $2 and status = 'active'`,
-    [eventId, userId],
-  );
-  return rows[0];
+export function findActiveRegistration(eventId: number, userId: number, transaction?: Transaction) {
+  return Registration.findOne({ where: { eventId, userId, status: 'active' }, transaction });
 }
 
-export async function insertRegistration(db: Queryable, eventId: number, userId: number): Promise<RegistrationRow> {
-  const { rows } = await db.query<RegistrationRow>(
-    'insert into registrations (event_id, user_id) values ($1, $2) returning *',
-    [eventId, userId],
-  );
-  return rows[0];
+export function insertRegistration(eventId: number, userId: number, transaction: Transaction) {
+  return Registration.create({ eventId, userId }, { transaction });
 }
 
-export async function lockRegistrationById(
-  db: Queryable,
-  id: number,
-): Promise<(RegistrationRow & { event_starts_at: Date }) | undefined> {
-  const { rows } = await db.query(
-    `select r.*, e.starts_at as event_starts_at
-     from registrations r
-     join events e on e.id = r.event_id
-     where r.id = $1
-     for update of r`,
-    [id],
-  );
-  return rows[0];
+// Locks only the registration row, not the event it's joined to.
+export function lockRegistrationById(id: number, transaction: Transaction) {
+  return Registration.findByPk(id, {
+    include: [{ model: Event, as: 'event', attributes: ['id', 'startsAt'], required: true }],
+    lock: { level: transaction.LOCK.UPDATE, of: Registration },
+    transaction,
+  });
 }
 
-export async function markRegistrationCanceled(db: Queryable, id: number): Promise<RegistrationRow> {
-  const { rows } = await db.query<RegistrationRow>(
-    `update registrations set status = 'canceled', canceled_at = now()
-     where id = $1
-     returning *`,
-    [id],
-  );
-  return rows[0];
+export function markRegistrationCanceled(registration: Registration, transaction: Transaction) {
+  return registration.update({ status: 'canceled', canceledAt: new Date() }, { transaction });
 }
 
-export async function findRegistrationsByUser(db: Queryable, userId: number): Promise<MyRegistrationRow[]> {
-  const { rows } = await db.query<MyRegistrationRow>(
-    `select r.id as registration_id, r.status as registration_status,
-            r.created_at as registered_at, r.canceled_at,
-            e.*, u.name as organizer_name,
-            (select count(*)::int from registrations r2
-              where r2.event_id = e.id and r2.status = 'active') as registered_count
-     from registrations r
-     join events e on e.id = r.event_id
-     join users u on u.id = e.organizer_id
-     where r.user_id = $1
-     order by e.starts_at asc, r.created_at desc`,
-    [userId],
-  );
-  return rows;
+export async function findRegistrationsByUser(userId: number): Promise<MyRegistration[]> {
+  const registrations = await Registration.findAll({
+    where: { userId },
+    include: [{ model: Event, as: 'event', required: true, ...withOrganizerAndCount('event') }],
+    order: [
+      [{ model: Event, as: 'event' }, 'startsAt', 'ASC'],
+      ['createdAt', 'DESC'],
+    ],
+  });
+
+  return registrations.map((r) => ({
+    id: r.id,
+    status: r.status,
+    registeredAt: r.createdAt,
+    canceledAt: r.canceledAt,
+    event: toEventDetails(r.event!),
+  }));
 }
 
-export async function findActiveAttendees(db: Queryable, eventId: number): Promise<AttendeeRow[]> {
-  const { rows } = await db.query<AttendeeRow>(
-    `select r.id, u.name, u.email, r.created_at
-     from registrations r
-     join users u on u.id = r.user_id
-     where r.event_id = $1 and r.status = 'active'
-     order by r.created_at asc`,
-    [eventId],
-  );
-  return rows;
+export async function findActiveAttendees(eventId: number): Promise<Attendee[]> {
+  const registrations = await Registration.findAll({
+    where: { eventId, status: 'active' },
+    include: [{ model: User, as: 'user', attributes: ['name', 'email'], required: true }],
+    order: [['createdAt', 'ASC']],
+  });
+
+  return registrations.map((r) => ({
+    registrationId: r.id,
+    name: r.user!.name,
+    email: r.user!.email,
+    registeredAt: r.createdAt,
+  }));
 }

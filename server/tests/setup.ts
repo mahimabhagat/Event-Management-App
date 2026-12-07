@@ -1,15 +1,15 @@
 import { afterAll, beforeAll, beforeEach } from 'vitest';
-import { pool } from '../src/db/pool.js';
-import { applySchema } from '../db/apply-schema.js';
+import { sequelize } from '../src/db/sequelize.js';
+import '../src/models/index.js';
 
 beforeAll(async () => {
-  await applySchema(pool);
+  await sequelize.sync({ force: true });
 });
 
 beforeEach(async () => {
-  await pool.query('truncate registrations, events, users restart identity cascade');
+  await sequelize.truncate({ cascade: true, restartIdentity: true });
 });
 
 afterAll(async () => {
-  await pool.end();
+  await sequelize.close();
 });

@@ -1,13 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { pool } from '../src/db/pool.js';
+import { Event, Registration } from '../src/models/index.js';
 import { api, createEvent, createUser, register } from './helpers.js';
 
-async function activeCount(eventId: number) {
-  const { rows } = await pool.query(
-    `select count(*)::int as n from registrations where event_id = $1 and status = 'active'`,
-    [eventId],
-  );
-  return rows[0].n as number;
+function activeCount(eventId: number) {
+  return Registration.count({ where: { eventId, status: 'active' } });
 }
 
 describe('registering for an event', () => {
@@ -85,7 +81,7 @@ describe('registering for an event', () => {
 
     // The API won't let you create an event in the past, so move it back directly.
     const started = await createEvent(organizer);
-    await pool.query(`update events set starts_at = now() - interval '1 hour' where id = $1`, [started.id]);
+    await Event.update({ startsAt: new Date(Date.now() - 3600_000) }, { where: { id: started.id } });
     const res3 = await register(attendee, started.id);
     expect(res3.status).toBe(409);
     expect(res3.body.error).toMatch(/started/i);

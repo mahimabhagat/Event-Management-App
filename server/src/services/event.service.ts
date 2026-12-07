@@ -1,4 +1,4 @@
-import { pool, withTransaction } from '../db/pool.js';
+import { sequelize } from '../db/sequelize.js';
 import { toEventResponse } from '../mappers/event.mapper.js';
 import * as eventRepo from '../repositories/event.repository.js';
 import * as registrationRepo from '../repositories/registration.repository.js';
@@ -26,19 +26,19 @@ function ensureFutureStart(startsAt: Date) {
 }
 
 async function loadEventResponse(eventId: number) {
-  const event = await eventRepo.findEventById(pool, eventId);
+  const event = await eventRepo.findEventById(eventId);
   if (!event) throw notFound('Event not found');
   return toEventResponse(event);
 }
 
 export async function listUpcomingEvents() {
-  const events = await eventRepo.findUpcomingPublishedEvents(pool);
+  const events = await eventRepo.findUpcomingPublishedEvents();
   return events.map(toEventResponse);
 }
 
 export async function getEventForViewer(eventId: number, viewer?: AuthUser) {
-  const event = await eventRepo.findEventById(pool, eventId);
-  const isOwner = !!event && viewer?.id === event.organizer_id;
+  const event = await eventRepo.findEventById(eventId);
+  const isOwner = !!event && viewer?.id === event.organizerId;
 
   // Drafts only exist for their organizer. Canceled events stay visible so
   // people following an old link can see what happened.
@@ -46,8 +46,8 @@ export async function getEventForViewer(eventId: number, viewer?: AuthUser) {
 
   let myRegistration = null;
   if (viewer?.role === 'attendee') {
-    const reg = await registrationRepo.findActiveRegistration(pool, event.id, viewer.id);
-    if (reg) myRegistration = { id: reg.id, registeredAt: reg.created_at.toISOString() };
+    const reg = await registrationRepo.findActiveRegistration(event.id, viewer.id);
+    if (reg) myRegistration = { id: reg.id, registeredAt: reg.createdAt.toISOString() };
   }
 
   return { ...toEventResponse(event), isOwner, myRegistration };
@@ -60,22 +60,22 @@ export async function createEvent(organizerId: number, input: EventInput) {
     throw badRequest("A new event can't start out canceled", { status: 'Pick draft or published' });
   }
 
-  const eventId = await eventRepo.insertEvent(pool, organizerId, data);
+  const eventId = await eventRepo.insertEvent(organizerId, data);
   return loadEventResponse(eventId);
 }
 
 export async function updateEvent(organizerId: number, eventId: number, input: EventInput) {
   const data = toEventData(input);
 
-  await withTransaction(async (tx) => {
+  await sequelize.transaction(async (tx) => {
     // Locking the event means a registration can't sneak in between counting
     // registrations and lowering the capacity.
-    const event = await eventRepo.lockEventById(tx, eventId);
+    const event = await eventRepo.lockEventById(eventId, tx);
     if (!event) throw notFound('Event not found');
-    if (event.organizer_id !== organizerId) throw forbidden('You can only edit your own events');
+    if (event.organizerId !== organizerId) throw forbidden('You can only edit your own events');
     if (event.status === 'canceled') throw conflict('This event is canceled and can no longer be edited');
 
-    const activeCount = await registrationRepo.countActiveRegistrations(tx, eventId);
+    const activeCount = await registrationRepo.countActiveRegistrations(eventId, tx);
 
     if (data.capacity < activeCount) {
       throw conflict(`Capacity can't be lower than the ${activeCount} people already registered`, {
@@ -88,21 +88,21 @@ export async function updateEvent(organizerId: number, eventId: number, input: E
       });
     }
     // past events can still have their text fixed, as long as the time isn't moved
-    if (data.startsAt.getTime() !== event.starts_at.getTime()) {
+    if (data.startsAt.getTime() !== event.startsAt.getTime()) {
       ensureFutureStart(data.startsAt);
     }
 
-    await eventRepo.updateEventById(tx, eventId, data);
+    await eventRepo.updateEventById(eventId, data, tx);
   });
 
   return loadEventResponse(eventId);
 }
 
 export async function cancelEvent(organizerId: number, eventId: number) {
-  const event = await eventRepo.findEventById(pool, eventId);
+  const event = await eventRepo.findEventById(eventId);
   if (!event) throw notFound('Event not found');
-  if (event.organizer_id !== organizerId) throw forbidden('You can only cancel your own events');
+  if (event.organizerId !== organizerId) throw forbidden('You can only cancel your own events');
 
-  await eventRepo.setEventStatus(pool, eventId, 'canceled');
+  await eventRepo.setEventStatus(eventId, 'canceled');
   return loadEventResponse(eventId);
 }

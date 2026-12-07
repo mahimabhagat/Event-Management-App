@@ -2,7 +2,7 @@
 
 My take on the event management task. Organizers can create and manage events, attendees can find them and register.
 
-Stack: React + Vite + Redux Toolkit for the frontend, Express 5 for the API, Postgres (plain SQL with `pg`, no ORM). Everything is in TypeScript.
+Stack: React + Vite + Redux Toolkit for the frontend, Express 5 for the API, Postgres with Sequelize as the ORM. Everything is in TypeScript.
 
 ## Getting it running
 
@@ -23,7 +23,7 @@ npm run db:setup
 npm run dev
 ```
 
-`db:setup` creates the two databases (`eventhub` and `eventhub_test`) if they're missing, creates the tables and fills in some sample data. The API runs on http://localhost:4000. If you want fresh sample data later, just run `npm run db:seed` again.
+`db:setup` creates the two databases (`eventhub` and `eventhub_test`) if they're missing, creates the tables from the Sequelize models (`sequelize.sync()`) and fills in some sample data. The API runs on http://localhost:4000. If you want fresh sample data later, just run `npm run db:seed` again (it drops and recreates the tables first).
 
 Then the frontend, in a second terminal:
 
@@ -54,7 +54,7 @@ cd server
 npm test
 ```
 
-These run against a real Postgres database (`eventhub_test`). I didn't want to mock the database here, because the bits I most wanted to test - the row lock and the unique index - only exist in Postgres. The test setup truncates every table before each test, so make sure `TEST_DATABASE_URL` isn't pointing at anything important.
+These run against a real Postgres database (`eventhub_test`). I didn't want to mock the database here, because the bits I most wanted to test - the row lock and the unique index - only exist in Postgres. The test setup recreates the tables and truncates them before each test, so make sure `TEST_DATABASE_URL` isn't pointing at anything important.
 
 What's covered (20 tests):
 
@@ -65,28 +65,28 @@ What's covered (20 tests):
 - drafts and canceled events don't show up in the public list, and a draft is a 404 for anyone except its organizer
 - validation, plus a time zone check (18:30 Europe/London in July should be stored as 17:30 UTC)
 
-I wanted to be sure the concurrency test would actually catch a problem, and not just pass by luck. So I removed `for update` from `lockEventById` in `server/src/repositories/event.repository.ts` and ran it again. It failed every time, with 8-10 of the 15 people getting into a 3-place event. With the lock back in, it passes. The double-submit test still passed without the lock, because the unique index stops that case on its own.
+I wanted to be sure the concurrency test would actually catch a problem, and not just pass by luck. So I removed the `lock: transaction.LOCK.UPDATE` option (which makes Sequelize add `FOR UPDATE` to the query) from `lockEventById` in `server/src/repositories/event.repository.ts` and ran it again. It failed every time, with 8-10 of the 15 people getting into a 3-place event. With the lock back in, it passes. The double-submit test still passed without the lock, because the unique index stops that case on its own.
 
 ## Project structure
 
 ### Backend
 
-A request goes route -> controller -> service -> repository.
+A request goes route -> controller -> service -> repository -> Sequelize model.
 
 ```
 server/
-  db/schema.sql         tables and indexes
   src/
     routes/             URLs and middleware, nothing else
     controllers/        read the request, validate it, call a service, send the response
     services/           the business rules (capacity, ownership, status changes, transactions)
-    repositories/       all the SQL lives here
+    repositories/       all the database queries live here (Sequelize)
+    models/             Sequelize models (User, Event, Registration), their indexes and associations
     validators/         zod schemas for request bodies
-    mappers/            turn db rows into what the API returns
+    mappers/            turn query results into what the API returns
     middleware/         auth (requireRole etc.) and the error handler
     utils/              http errors, jwt, date/time zone helpers
     types/              shared types + adding req.user to Express
-    db/pool.ts          the pg pool and withTransaction()
+    db/sequelize.ts     the Sequelize connection
     app.ts              express app setup (also used by the tests)
     index.ts            starts the server
     config.ts           reads .env

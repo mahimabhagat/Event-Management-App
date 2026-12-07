@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { DateTime } from 'luxon';
-import { pool } from '../src/db/pool.js';
-import { applySchema } from '../db/apply-schema.js';
+import { sequelize } from '../src/db/sequelize.js';
+import { Event, Registration, User } from '../src/models/index.js';
 
 const PASSWORD = 'password123';
 
@@ -213,19 +213,15 @@ function signupTimes(event: SeedEvent, count: number): Date[] {
   });
 }
 
-await applySchema(pool);
-await pool.query('truncate registrations, events, users restart identity cascade');
+// drops and recreates the tables, so every run starts from a clean slate
+await sequelize.sync({ force: true });
 
 const hash = await bcrypt.hash(PASSWORD, 10);
+const joined = DateTime.now().minus({ days: 60 }).toJSDate();
 const userIds = {} as Record<UserKey, number>;
 for (const [key, u] of Object.entries(users) as [UserKey, (typeof users)[UserKey]][]) {
-  const { rows } = await pool.query(
-    `insert into users (name, email, password_hash, role, created_at)
-     values ($1, $2, $3, $4, now() - interval '60 days')
-     returning id`,
-    [u.name, u.email, hash, u.role],
-  );
-  userIds[key] = rows[0].id;
+  const user = await User.create({ ...u, passwordHash: hash, createdAt: joined });
+  userIds[key] = user.id;
 }
 
 let registrationCount = 0;
@@ -235,36 +231,44 @@ for (const e of events) {
   const createdAt = DateTime.now().minus({ days: e.createdDaysAgo }).toJSDate();
   const updatedAt = e.status === 'canceled' ? DateTime.now().minus({ days: 4 }).toJSDate() : createdAt;
 
-  const { rows } = await pool.query(
-    `insert into events (organizer_id, title, description, starts_at, timezone, venue, capacity, status, created_at, updated_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-     returning id`,
-    [userIds[e.organizer], e.title, e.description, e.startsAt, e.timezone, e.venue, e.capacity, e.status, createdAt, updatedAt],
+  // silent: keep the backdated updatedAt instead of sequelize setting it to now
+  const event = await Event.create(
+    {
+      organizerId: userIds[e.organizer],
+      title: e.title,
+      description: e.description,
+      startsAt: e.startsAt,
+      timezone: e.timezone,
+      venue: e.venue,
+      capacity: e.capacity,
+      status: e.status,
+      createdAt,
+      updatedAt,
+    },
+    { silent: true },
   );
-  const eventId = rows[0].id;
 
   const times = signupTimes(e, e.attendees.length);
-  for (const [i, attendee] of e.attendees.entries()) {
-    await pool.query('insert into registrations (event_id, user_id, created_at) values ($1, $2, $3)', [
-      eventId,
-      userIds[attendee],
-      times[i],
-    ]);
-    registrationCount++;
-  }
+  await Registration.bulkCreate(
+    e.attendees.map((attendee, i) => ({ eventId: event.id, userId: userIds[attendee], createdAt: times[i] })),
+  );
 
-  for (const attendee of e.canceledBy ?? []) {
-    await pool.query(
-      `insert into registrations (event_id, user_id, status, created_at, canceled_at)
-       values ($1, $2, 'canceled', now() - interval '9 days', now() - interval '2 days')`,
-      [eventId, userIds[attendee]],
-    );
-    registrationCount++;
-  }
+  const daysAgo = (days: number) => DateTime.now().minus({ days }).toJSDate();
+  await Registration.bulkCreate(
+    (e.canceledBy ?? []).map((attendee) => ({
+      eventId: event.id,
+      userId: userIds[attendee],
+      status: 'canceled' as const,
+      createdAt: daysAgo(9),
+      canceledAt: daysAgo(2),
+    })),
+  );
+
+  registrationCount += e.attendees.length + (e.canceledBy?.length ?? 0);
 }
 
 console.log(
   `seeded ${Object.keys(users).length} users, ${events.length} events and ${registrationCount} registrations` +
     ` (password for everyone: ${PASSWORD})`,
 );
-await pool.end();
+await sequelize.close();

@@ -1,3 +1,5 @@
+import { UniqueConstraintError } from 'sequelize';
+
 export class HttpError extends Error {
   status: number;
   fields?: Record<string, string>;
@@ -15,4 +17,4 @@ export const forbidden = (msg = "You don't have access to this") => new HttpErro
 export const notFound = (msg = 'Not found') => new HttpError(404, msg);
 export const conflict = (msg: string, fields?: Record<string, string>) => new HttpError(409, msg, fields);
 
-export const isUniqueViolation = (err: unknown) => (err as { code?: string })?.code === '23505';
+export const isUniqueViolation = (err: unknown) => err instanceof UniqueConstraintError;

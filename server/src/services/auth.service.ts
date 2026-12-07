@@ -1,5 +1,4 @@
 import bcrypt from 'bcryptjs';
-import { pool } from '../db/pool.js';
 import * as userRepo from '../repositories/user.repository.js';
 import type { AuthUser } from '../types/index.js';
 import { conflict, isUniqueViolation, unauthorized } from '../utils/httpErrors.js';
@@ -13,7 +12,7 @@ export async function signUp(input: SignupInput) {
 
   let user: AuthUser;
   try {
-    user = await userRepo.insertUser(pool, { ...input, passwordHash });
+    user = await userRepo.insertUser({ ...input, passwordHash });
   } catch (err) {
     if (isUniqueViolation(err)) {
       throw conflict('An account with that email already exists', { email: 'Already registered' });
@@ -25,8 +24,8 @@ export async function signUp(input: SignupInput) {
 }
 
 export async function logIn({ email, password }: LoginInput) {
-  const found = await userRepo.findUserByEmail(pool, email);
-  const passwordOk = found && (await bcrypt.compare(password, found.password_hash));
+  const found = await userRepo.findUserByEmail(email);
+  const passwordOk = found && (await bcrypt.compare(password, found.passwordHash));
   if (!found || !passwordOk) throw unauthorized('Wrong email or password');
 
   const user: AuthUser = { id: found.id, name: found.name, email: found.email, role: found.role };
@@ -34,7 +33,7 @@ export async function logIn({ email, password }: LoginInput) {
 }
 
 export async function getCurrentUser(userId: number): Promise<AuthUser> {
-  const user = await userRepo.findUserById(pool, userId);
+  const user = await userRepo.findUserById(userId);
   if (!user) throw unauthorized('Your session has expired, please log in again');
   return user;
 }
